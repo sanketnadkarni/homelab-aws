@@ -51,13 +51,13 @@ variable "subnet_id" {
 }
 
 variable "instance_type" {
-  description = "t4g.nano (arm64, cheapest) or t3.micro (x86_64). AMI architecture is derived from this."
+  description = "t4g.micro (arm64, 1 GiB, default), t4g.nano (0.5 GiB, too small for dnf) or t3.micro (x86_64). AMI architecture is derived from this."
   type        = string
-  default     = "t4g.nano"
+  default     = "t4g.micro"
 
   validation {
-    condition     = contains(["t4g.nano", "t3.micro"], var.instance_type)
-    error_message = "instance_type must be t4g.nano or t3.micro."
+    condition     = contains(["t4g.nano", "t4g.micro", "t3.micro"], var.instance_type)
+    error_message = "instance_type must be t4g.nano, t4g.micro or t3.micro."
   }
 }
 
@@ -70,7 +70,18 @@ variable "vpn_port" {
 variable "root_volume_size" {
   description = "Root EBS volume size in GiB."
   type        = number
-  default     = 8
+  default     = 10
+}
+
+variable "swap_size_gb" {
+  description = "Size in GiB of the swap file created on first boot. Must fit comfortably in root_volume_size."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.swap_size_gb >= 1 && var.swap_size_gb <= 8
+    error_message = "swap_size_gb must be between 1 and 8."
+  }
 }
 
 variable "tags" {

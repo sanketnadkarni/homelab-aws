@@ -22,5 +22,7 @@ module "openvpn" {
   duckdns_token_parameter_name = aws_ssm_parameter.duckdns_token.name
   role_name                    = "VpnDuckDnsEc2Role"
   instance_type                = var.instance_type
+  root_volume_size             = var.root_volume_size
+  swap_size_gb                 = var.swap_size_gb
   subnet_id                    = var.subnet_id
 }

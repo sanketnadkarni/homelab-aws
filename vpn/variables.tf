@@ -28,9 +28,21 @@ variable "duckdns_token_parameter_name" {
 }
 
 variable "instance_type" {
-  description = "t4g.nano (arm64) or t3.micro (x86_64)."
+  description = "t4g.micro (arm64, default), t4g.nano or t3.micro (x86_64)."
   type        = string
-  default     = "t4g.nano"
+  default     = "t4g.micro"
+}
+
+variable "root_volume_size" {
+  description = "Root EBS volume size in GiB."
+  type        = number
+  default     = 10
+}
+
+variable "swap_size_gb" {
+  description = "Swap file size in GiB, created on first boot."
+  type        = number
+  default     = 2
 }
 
 variable "subnet_id" {

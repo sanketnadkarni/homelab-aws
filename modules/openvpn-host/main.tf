@@ -204,11 +204,14 @@ locals {
           [Install]
           WantedBy=multi-user.target
     runcmd:
+      # swap first, so dnf has headroom before any package work
+      - 'fallocate -l ${var.swap_size_gb}G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab'
       - sysctl --system
-      - dnf install -y iptables-nft
-      - 'dnf install -y openvpn easy-rsa || echo "WARN - openvpn not available in enabled repos; install it manually" >> /var/log/vpn-bootstrap.log'
       - systemctl daemon-reload
-      - systemctl enable --now duckdns-update.service vpn-nat.service
+      # DuckDNS needs no packages: enable it before anything that can hang
+      - systemctl enable --now --no-block duckdns-update.service
+      - 'timeout 900 dnf install -y iptables-nft && systemctl enable --now --no-block vpn-nat.service || echo "WARN - iptables-nft/vpn-nat setup failed" >> /var/log/vpn-bootstrap.log'
+      - 'timeout 900 dnf install -y openvpn easy-rsa || echo "WARN - openvpn not available in enabled repos; install it manually" >> /var/log/vpn-bootstrap.log'
       # PKI (ca/cert/key/tls-crypt) is created manually; then: systemctl enable --now openvpn-server@server
   EOT
 }
