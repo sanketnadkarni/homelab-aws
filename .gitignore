@@ -1,0 +1,21 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+crash.log
+crash.*.log
+
+# Variable files (may hold real values) - commit only the examples
+*.tfvars
+!*.tfvars.example
+
+# Secrets / VPN material - never commit
+*.ovpn
+*.pem
+*.key
+*.crt
+*.csr
+
+# OS
+.DS_Store

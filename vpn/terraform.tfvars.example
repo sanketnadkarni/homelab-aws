@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored) and edit.
+duckdns_subdomain = "your-subdomain"
+# aws_profile     = "homelab-admin"
+# instance_type   = "t4g.nano"
