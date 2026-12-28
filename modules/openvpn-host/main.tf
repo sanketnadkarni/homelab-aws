@@ -206,7 +206,7 @@ locals {
     runcmd:
       - sysctl --system
       - dnf install -y iptables-nft
-      - dnf install -y openvpn easy-rsa || echo "WARN: openvpn not available in enabled repos; install it manually" >> /var/log/vpn-bootstrap.log
+      - 'dnf install -y openvpn easy-rsa || echo "WARN - openvpn not available in enabled repos; install it manually" >> /var/log/vpn-bootstrap.log'
       - systemctl daemon-reload
       - systemctl enable --now duckdns-update.service vpn-nat.service
       # PKI (ca/cert/key/tls-crypt) is created manually; then: systemctl enable --now openvpn-server@server
