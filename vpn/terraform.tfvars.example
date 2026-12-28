@@ -1,4 +1,7 @@
-# Copy to terraform.tfvars (git-ignored) and edit.
-duckdns_subdomain = "your-subdomain"
-# aws_profile     = "homelab-admin"
-# instance_type   = "t4g.micro"
+# Copy to terraform.tfvars (git-ignored) and edit. All values are optional.
+# aws_profile      = "homelab-admin"
+# instance_type    = "t4g.micro"
+
+# DuckDNS is off by default. To enable it:
+# enable_duckdns    = true
+# duckdns_subdomain = "your-subdomain"

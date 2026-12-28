@@ -16,17 +16,6 @@ variable "name" {
   default     = "homelab-vpn"
 }
 
-variable "duckdns_subdomain" {
-  description = "DuckDNS subdomain only (e.g. 'myvpn' for myvpn.duckdns.org). Not secret."
-  type        = string
-}
-
-variable "duckdns_token_parameter_name" {
-  description = "SSM Parameter Store name holding the DuckDNS token (SecureString)."
-  type        = string
-  default     = "/vpn/duckdns/token"
-}
-
 variable "instance_type" {
   description = "t4g.micro (arm64, default), t4g.nano or t3.micro (x86_64)."
   type        = string
@@ -49,4 +38,23 @@ variable "subnet_id" {
   description = "Public subnet ID. Null = first default-VPC subnet."
   type        = string
   default     = null
+}
+
+# ---- Optional DuckDNS (off by default) ----
+variable "enable_duckdns" {
+  description = "Install the DuckDNS boot updater on the host."
+  type        = bool
+  default     = false
+}
+
+variable "duckdns_subdomain" {
+  description = "DuckDNS subdomain only (e.g. 'myvpn'). Required when enable_duckdns is true."
+  type        = string
+  default     = null
+}
+
+variable "duckdns_token_parameter_name" {
+  description = "SSM Parameter Store name holding the DuckDNS token (SecureString)."
+  type        = string
+  default     = "/vpn/duckdns/token"
 }

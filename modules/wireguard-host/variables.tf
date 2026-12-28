@@ -1,41 +1,13 @@
 variable "name" {
   description = "Name prefix / Name tag for the VPN resources."
   type        = string
-  default     = "openvpn"
-}
-
-variable "duckdns_subdomain" {
-  description = "DuckDNS subdomain only (e.g. 'myvpn' for myvpn.duckdns.org). Not secret."
-  type        = string
-}
-
-variable "duckdns_token_parameter_name" {
-  description = "SSM Parameter Store name of the DuckDNS token (SecureString). Must start with '/'. The parameter itself is managed by the caller."
-  type        = string
-  default     = "/vpn/duckdns/token"
-
-  validation {
-    condition     = startswith(var.duckdns_token_parameter_name, "/")
-    error_message = "duckdns_token_parameter_name must start with '/' (e.g. /vpn/duckdns/token)."
-  }
+  default     = "wireguard"
 }
 
 variable "role_name" {
   description = "Name of the IAM role and instance profile for the host."
   type        = string
-  default     = "VpnDuckDnsEc2Role"
-}
-
-variable "enable_kms_decrypt" {
-  description = "Grant kms:Decrypt (only via SSM) so the SecureString can be decrypted."
-  type        = bool
-  default     = true
-}
-
-variable "kms_key_arn" {
-  description = "Customer-managed KMS key ARN protecting the parameter. Null = AWS-managed alias/aws/ssm key (decrypt is then scoped by kms:ViaService only)."
-  type        = string
-  default     = null
+  default     = "VpnEc2Role"
 }
 
 variable "vpc_id" {
@@ -51,7 +23,7 @@ variable "subnet_id" {
 }
 
 variable "instance_type" {
-  description = "t4g.micro (arm64, 1 GiB, default), t4g.nano (0.5 GiB, too small for dnf) or t3.micro (x86_64). AMI architecture is derived from this."
+  description = "t4g.micro (arm64, 1 GiB, default), t4g.nano (0.5 GiB) or t3.micro (x86_64). AMI architecture is derived from this."
   type        = string
   default     = "t4g.micro"
 
@@ -62,9 +34,9 @@ variable "instance_type" {
 }
 
 variable "vpn_port" {
-  description = "OpenVPN UDP port."
+  description = "WireGuard UDP port. Keep in sync with ListenPort in files/wg0.conf.tpl and PORT in files/wg-add-client.sh."
   type        = number
-  default     = 1194
+  default     = 51820
 }
 
 variable "root_volume_size" {
@@ -81,6 +53,30 @@ variable "swap_size_gb" {
   validation {
     condition     = var.swap_size_gb >= 1 && var.swap_size_gb <= 8
     error_message = "swap_size_gb must be between 1 and 8."
+  }
+}
+
+# ---- Optional DuckDNS boot updater (off by default) ----
+variable "enable_duckdns" {
+  description = "Install the DuckDNS boot updater and grant the role read access to the token parameter."
+  type        = bool
+  default     = false
+}
+
+variable "duckdns_subdomain" {
+  description = "DuckDNS subdomain only (e.g. 'myvpn'). Required when enable_duckdns is true. Not secret."
+  type        = string
+  default     = null
+}
+
+variable "duckdns_token_parameter_name" {
+  description = "SSM Parameter Store name of the DuckDNS token (SecureString). Must start with '/'. The parameter itself is managed by the caller."
+  type        = string
+  default     = "/vpn/duckdns/token"
+
+  validation {
+    condition     = startswith(var.duckdns_token_parameter_name, "/")
+    error_message = "duckdns_token_parameter_name must start with '/' (e.g. /vpn/duckdns/token)."
   }
 }
 

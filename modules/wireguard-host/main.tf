@@ -31,7 +31,6 @@ locals {
   region        = data.aws_region.current.region
   account_id    = data.aws_caller_identity.current.account_id
   parameter_arn = "arn:aws:ssm:${local.region}:${local.account_id}:parameter${var.duckdns_token_parameter_name}"
-  kms_resources = var.kms_key_arn != null ? [var.kms_key_arn] : ["arn:aws:kms:${local.region}:${local.account_id}:key/*"]
 }
 
 data "aws_iam_policy_document" "assume_role" {
@@ -53,19 +52,16 @@ data "aws_iam_policy_document" "ssm_token" {
     resources = [local.parameter_arn]
   }
 
-  dynamic "statement" {
-    for_each = var.enable_kms_decrypt ? [1] : []
+  # Decrypting the SecureString (default AWS-managed key), only when called through SSM.
+  statement {
+    sid       = "DecryptViaSsmOnly"
+    actions   = ["kms:Decrypt"]
+    resources = ["arn:aws:kms:${local.region}:${local.account_id}:key/*"]
 
-    content {
-      sid       = "DecryptViaSsmOnly"
-      actions   = ["kms:Decrypt"]
-      resources = local.kms_resources
-
-      condition {
-        test     = "StringEquals"
-        variable = "kms:ViaService"
-        values   = ["ssm.${local.region}.amazonaws.com"]
-      }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${local.region}.amazonaws.com"]
     }
   }
 }
@@ -76,7 +72,10 @@ resource "aws_iam_role" "this" {
   tags               = var.tags
 }
 
+# Only needed by the optional DuckDNS updater.
 resource "aws_iam_role_policy" "ssm_token" {
+  count = var.enable_duckdns ? 1 : 0
+
   name   = "ReadDuckDnsTokenFromSsm"
   role   = aws_iam_role.this.id
   policy = data.aws_iam_policy_document.ssm_token.json
@@ -94,19 +93,20 @@ resource "aws_iam_instance_profile" "this" {
   tags = var.tags
 }
 
-# ---------------------------------------------------------------- AMI
+# ---------------------------------------------------------------- AMI (Ubuntu 22.04 LTS)
 locals {
   # Graviton families (t4g, ...) are arm64; everything else here is x86_64.
   architecture = can(regex("^[a-z]+[0-9]+g[a-z]*\\.", var.instance_type)) ? "arm64" : "x86_64"
+  ubuntu_arch  = local.architecture == "arm64" ? "arm64" : "amd64"
 }
 
-data "aws_ami" "al2023" {
+data "aws_ami" "ubuntu" {
   most_recent = true
-  owners      = ["amazon"]
+  owners      = ["099720109477"] # Canonical
 
   filter {
     name   = "name"
-    values = ["al2023-ami-2023.*-${local.architecture}"]
+    values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-${local.ubuntu_arch}-server-*"]
   }
 
   filter {
@@ -123,7 +123,7 @@ data "aws_ami" "al2023" {
 # ---------------------------------------------------------------- security group
 resource "aws_security_group" "this" {
   name_prefix = "${var.name}-"
-  description = "OpenVPN host: UDP ${var.vpn_port} from anywhere; no SSH (SSM Session Manager only)"
+  description = "WireGuard host: UDP ${var.vpn_port} from anywhere; no SSH (SSM Session Manager only)"
   vpc_id      = local.vpc_id
   tags        = merge(var.tags, { Name = var.name })
 
@@ -134,7 +134,7 @@ resource "aws_security_group" "this" {
 
 resource "aws_vpc_security_group_ingress_rule" "vpn" {
   security_group_id = aws_security_group.this.id
-  description       = "OpenVPN"
+  description       = "WireGuard"
   ip_protocol       = "udp"
   from_port         = var.vpn_port
   to_port           = var.vpn_port
@@ -143,7 +143,7 @@ resource "aws_vpc_security_group_ingress_rule" "vpn" {
 
 resource "aws_vpc_security_group_egress_rule" "all" {
   security_group_id = aws_security_group.this.id
-  description       = "All outbound (VPN client traffic, DuckDNS, SSM endpoints over 443)"
+  description       = "All outbound (VPN client traffic, package mirrors, SSM endpoints over 443)"
   ip_protocol       = "-1"
   cidr_ipv4         = "0.0.0.0/0"
 }
@@ -151,76 +151,90 @@ resource "aws_vpc_security_group_egress_rule" "all" {
 # ---------------------------------------------------------------- cloud-init
 locals {
   subnet_id = var.subnet_id != null ? var.subnet_id : sort(data.aws_subnets.default[0].ids)[0]
-
   files_dir = "${path.module}/files"
 
-  # Ships the files in ./files onto the host. Contains no secrets - the
-  # DuckDNS token is fetched from SSM at runtime by the instance role.
-  user_data = <<-EOT
-    #cloud-config
-    write_files:
-      - path: /etc/openvpn/server/server.conf
-        permissions: "0644"
-        encoding: b64
-        content: ${base64encode(file("${local.files_dir}/server.conf"))}
-      - path: /usr/local/bin/duckdns-update.sh
-        permissions: "0750"
-        encoding: b64
-        content: ${base64encode(file("${local.files_dir}/duckdns-update.sh"))}
-      - path: /etc/systemd/system/duckdns-update.service
-        permissions: "0644"
-        encoding: b64
-        content: ${base64encode(file("${local.files_dir}/duckdns-update.service"))}
-      - path: /etc/duckdns.env
-        permissions: "0644"
-        content: |
-          DUCKDNS_DOMAIN=${var.duckdns_subdomain}
-          DUCKDNS_SSM_PARAMETER=${var.duckdns_token_parameter_name}
-      - path: /etc/sysctl.d/99-openvpn.conf
-        permissions: "0644"
-        content: |
-          net.ipv4.ip_forward = 1
-      - path: /usr/local/bin/vpn-nat.sh
-        permissions: "0750"
-        content: |
-          #!/bin/bash
-          set -euo pipefail
-          iface="$(ip -4 route show default | awk '{print $5; exit}')"
-          iptables -t nat -C POSTROUTING -s 10.8.0.0/24 -o "$iface" -j MASQUERADE 2>/dev/null \
-            || iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o "$iface" -j MASQUERADE
-      - path: /etc/systemd/system/vpn-nat.service
-        permissions: "0644"
-        content: |
-          [Unit]
-          Description=NAT for OpenVPN clients
-          After=network-online.target
-          Wants=network-online.target
+  base_files = [
+    {
+      path        = "/usr/local/share/wireguard/wg0.conf.tpl"
+      permissions = "0644"
+      encoding    = "b64"
+      content     = base64encode(file("${local.files_dir}/wg0.conf.tpl"))
+    },
+    {
+      path        = "/usr/local/bin/wg-setup.sh"
+      permissions = "0750"
+      encoding    = "b64"
+      content     = base64encode(file("${local.files_dir}/wg-setup.sh"))
+    },
+    {
+      path        = "/usr/local/bin/wg-add-client"
+      permissions = "0750"
+      encoding    = "b64"
+      content     = base64encode(file("${local.files_dir}/wg-add-client.sh"))
+    },
+    {
+      path        = "/etc/sysctl.d/99-wireguard.conf"
+      permissions = "0644"
+      content     = "net.ipv4.ip_forward = 1\n"
+    },
+  ]
 
-          [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ExecStart=/usr/local/bin/vpn-nat.sh
+  duckdns_files = var.enable_duckdns ? [
+    {
+      path        = "/usr/local/bin/duckdns-update.sh"
+      permissions = "0750"
+      encoding    = "b64"
+      content     = base64encode(file("${local.files_dir}/duckdns-update.sh"))
+    },
+    {
+      path        = "/etc/systemd/system/duckdns-update.service"
+      permissions = "0644"
+      encoding    = "b64"
+      content     = base64encode(file("${local.files_dir}/duckdns-update.service"))
+    },
+    {
+      path        = "/etc/duckdns.env"
+      permissions = "0644"
+      content     = "DUCKDNS_DOMAIN=${var.duckdns_subdomain}\nDUCKDNS_SSM_PARAMETER=${var.duckdns_token_parameter_name}\n"
+    },
+  ] : []
 
-          [Install]
-          WantedBy=multi-user.target
-    runcmd:
-      # swap first, so dnf has headroom before any package work
-      - 'fallocate -l ${var.swap_size_gb}G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab'
-      - sysctl --system
-      - systemctl daemon-reload
-      # DuckDNS needs no packages: enable it before anything that can hang
-      - systemctl enable --now --no-block duckdns-update.service
-      - 'timeout 900 dnf install -y iptables-nft && systemctl enable --now --no-block vpn-nat.service || echo "WARN - iptables-nft/vpn-nat setup failed" >> /var/log/vpn-bootstrap.log'
-      - 'timeout 900 dnf install -y openvpn easy-rsa || echo "WARN - openvpn not available in enabled repos; install it manually" >> /var/log/vpn-bootstrap.log'
-      # PKI (ca/cert/key/tls-crypt) is created manually; then: systemctl enable --now openvpn-server@server
-  EOT
+  base_runcmd = [
+    "sysctl --system",
+    "/usr/local/bin/wg-setup.sh",
+  ]
+
+  # Ubuntu has no AWS CLI by default; the updater needs it to read the SSM token.
+  duckdns_runcmd = var.enable_duckdns ? [
+    "snap install aws-cli --classic",
+    "systemctl daemon-reload",
+    "systemctl enable --now --no-block duckdns-update.service",
+  ] : []
+
+  # Built with yamlencode so quoting/escaping can never produce invalid cloud-config.
+  # Contains no secrets: the WireGuard server key is generated on the host at first boot.
+  cloud_config = {
+    package_update = true
+    packages       = ["wireguard"]
+
+    swap = {
+      filename = "/swapfile"
+      size     = var.swap_size_gb * 1024 * 1024 * 1024
+      maxsize  = var.swap_size_gb * 1024 * 1024 * 1024
+    }
+
+    write_files = concat(local.base_files, local.duckdns_files)
+    runcmd      = concat(local.base_runcmd, local.duckdns_runcmd)
+  }
+
+  user_data = "#cloud-config\n${yamlencode(local.cloud_config)}"
 }
 
 # ---------------------------------------------------------------- instance
-# No Elastic IP and no NAT Gateway: the instance gets an ephemeral public IP and
-# the DuckDNS updater repoints DNS at every boot.
+# No Elastic IP and no NAT Gateway: the instance gets an ephemeral public IP.
+# It stays the same while the instance runs, and changes after a stop/start.
 resource "aws_instance" "this" {
-  ami                         = data.aws_ami.al2023.id
+  ami                         = data.aws_ami.ubuntu.id
   instance_type               = var.instance_type
   subnet_id                   = local.subnet_id
   vpc_security_group_ids      = [aws_security_group.this.id]
@@ -244,6 +258,11 @@ resource "aws_instance" "this" {
   tags = merge(var.tags, { Name = var.name })
 
   lifecycle {
-    ignore_changes = [ami] # don't replace the VPN host when a newer AL2023 AMI is published
+    ignore_changes = [ami] # don't replace the VPN host when a newer Ubuntu AMI is published
+
+    precondition {
+      condition     = !var.enable_duckdns || var.duckdns_subdomain != null
+      error_message = "duckdns_subdomain must be set when enable_duckdns is true."
+    }
   }
 }

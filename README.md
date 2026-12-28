@@ -1,17 +1,19 @@
 # homelab-aws
 
-Terraform for a personal AWS homelab. The main stack is a low-cost OpenVPN host in
-`ap-south-1` (Mumbai): no Elastic IP, IMDSv2 enforced, and the DuckDNS
+Terraform for a personal AWS homelab. The main stack is a low-cost WireGuard VPN host
+(Ubuntu 22.04) in `ap-south-1` (Mumbai): no Elastic IP, no NAT Gateway, IMDSv2 enforced,
+and shell access through SSM Session Manager only (no SSH). A DuckDNS boot updater is
+included but disabled by default.
 
 ## Layout
 
 ```
 homelab-aws/
 ├── modules/
-│   └── openvpn-host/           # single module: IAM role VpnDuckDnsEc2Role (ssm:GetParameter + kms:Decrypt ViaService),
-│   │                           # instance profile, security group, AL2023 AMI, IMDSv2-only EC2, cloud-init, default VPC/subnet lookup
-│   └── files/                  # server.conf, duckdns-update.sh, duckdns-update.service
-├── vpn/                        # Terraform root: backend, provider, SSM parameter import, one module call
+│   └── wireguard-host/         # single module: IAM role + instance profile, security group,
+│       │                       # Ubuntu 22.04 AMI lookup, IMDSv2-only EC2, cloud-init, default VPC/subnet lookup
+│       └── files/              # wg0.conf.tpl, wg-setup.sh, wg-add-client.sh, duckdns-update.* (optional)
+├── vpn/                        # Terraform root: backend, provider, one module call
 ├── org/
 │   ├── identity-center/        # placeholder (human SSO only)
 │   └── scp-identity-center/    # SCP template - verify keys before attaching
@@ -39,55 +41,92 @@ machine gets the same providers. It is created by `terraform init`. Commit it, a
 other platforms with
 `terraform providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
 `.terraform/`, state files, `*.tfvars` (except `*.tfvars.example`), `*.ovpn`, keys and
-certs are git-ignored.
+certs are git-ignored. Never commit generated WireGuard client configs.
 
 ## Prerequisites
 
-- Terraform >= 1.11, AWS CLI v2
+- Terraform >= 1.11, AWS CLI v2 (plus the Session Manager plugin for shell access)
 - SSO login: `aws sso login --profile <your-profile>` then `export AWS_PROFILE=<your-profile>`
-- SSM parameter `/vpn/duckdns/token` already exists as a `SecureString` in `ap-south-1`
-- A DuckDNS subdomain
+- Optional (DuckDNS only): SSM parameter `/vpn/duckdns/token` as a `SecureString` in `ap-south-1`
 
 ## Workflow for `vpn/`
 
 ```bash
 cd vpn
-cp terraform.tfvars.example terraform.tfvars   # set duckdns_subdomain
+cp terraform.tfvars.example terraform.tfvars   # all values optional
 terraform init
-
-# 1. Import the existing token parameter (once)
-terraform import aws_ssm_parameter.duckdns_token /vpn/duckdns/token
-
-# 2. Review, then create
 terraform plan
 terraform apply
 ```
 
+### SSM parameter and state
+
+`aws_ssm_parameter.duckdns_token` is declared in `vpn/main.tf` so an existing parameter
+can be imported. If `/vpn/duckdns/token` already exists, import it before the first apply:
+
+```bash
+terraform import aws_ssm_parameter.duckdns_token /vpn/duckdns/token
+```
+
+If it doesn't exist, apply creates it with a placeholder value (`ignore_changes = [value]`
+keeps Terraform from ever overwriting a real value you set later).
+
 > **Warning:** importing `aws_ssm_parameter` writes the parameter's **real value into
 > Terraform state**. Keep the state bucket private (it is encrypted, versioned and blocks
-> public access) and limit who can read it. `lifecycle { ignore_changes = [value] }` stops
-> Terraform from overwriting the token, but **`terraform destroy` deletes the parameter**.
+> public access) and limit who can read it. **`terraform destroy` deletes the parameter.**
 > Back up the token elsewhere first, or run `terraform state rm aws_ssm_parameter.duckdns_token`
 > before destroying to keep it.
 
-**Stop (keep the stack, pay less):** stop the instance with
-`aws ec2 stop-instances --instance-ids $(terraform output -raw instance_id)`.
-The public IP changes on start. The DuckDNS updater repoints DNS on boot.
+### Stop and destroy
 
-**Destroy:**
+**Stop (pay less):** `aws ec2 stop-instances --instance-ids $(terraform output -raw instance_id)`.
+The public IP changes on the next start, so update the `Endpoint` in your client configs.
 
 ```bash
 terraform state rm aws_ssm_parameter.duckdns_token   # optional: keep the token
 terraform destroy
 ```
 
-**Shell access is SSM Session Manager only.** There is no SSH rule, no key pair and no
-inbound port 22. The instance role has `AmazonSSMManagedInstanceCore`. Connect with
-`aws ssm start-session --target $(terraform output -raw instance_id)` (needs the AWS CLI
-Session Manager plugin and an identity allowed to call `ssm:StartSession`).
+## Shell access
 
-After the first apply, generate the OpenVPN PKI on the host (`ca.crt`, `server.crt`,
-`server.key`, `tls-crypt.key` in `/etc/openvpn/server/`), then run
-`systemctl enable --now openvpn-server@server`. Keep client `.ovpn` files out of Git.
-Amazon Linux 2023 may not package OpenVPN in its default repos. If the bootstrap logs a
-warning to `/var/log/vpn-bootstrap.log`, install it manually.
+SSM Session Manager only: there is no SSH rule, no key pair and no inbound port 22.
+The instance role has `AmazonSSMManagedInstanceCore`.
+
+```bash
+aws ssm start-session --target $(terraform output -raw instance_id)
+```
+
+After a boot or reboot, allow about 5 minutes for the instance to show `Online`:
+`aws ssm describe-instance-information --query 'InstanceInformationList[].[InstanceId,PingStatus]'`.
+
+## WireGuard
+
+On first boot, cloud-init installs `wireguard`, creates a swap file, enables IP
+forwarding, generates the **server key on the host** (it never goes through Terraform or
+state), writes `/etc/wireguard/wg0.conf` (UDP 51820, subnet `10.8.0.0/24`, NAT out of the
+instance NIC) and starts `wg-quick@wg0`.
+
+Checks (via SSM):
+
+```bash
+sudo cloud-init status --long
+sudo tail -50 /var/log/cloud-init-output.log
+sudo wg show
+```
+
+Add a client (prints its config once; the client private key is not stored on the server):
+
+```bash
+sudo wg-add-client laptop              # endpoint defaults to the instance's current public IP
+sudo wg-add-client phone <host-or-ip>  # or give an endpoint explicitly
+```
+
+Copy the printed config into the WireGuard app on the device. Treat it as a secret and
+keep it out of Git. Remove a client by deleting its `[Peer]` block from
+`/etc/wireguard/wg0.conf` and running `sudo systemctl restart wg-quick@wg0`.
+
+## DuckDNS (optional, off by default)
+
+Set `enable_duckdns = true` and `duckdns_subdomain = "<name>"` in `terraform.tfvars`.
+This adds the boot-time updater (reads the token from SSM using the instance role) and
+the matching IAM permissions. Without it, use the instance's public IP as the endpoint.

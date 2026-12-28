@@ -4,7 +4,7 @@ output "instance_id" {
 }
 
 output "public_ip" {
-  description = "Current ephemeral public IP (changes on stop/start)."
+  description = "Current ephemeral public IP (changes after a stop/start)."
   value       = aws_instance.this.public_ip
 }
 
@@ -13,9 +13,14 @@ output "public_dns" {
   value       = aws_instance.this.public_dns
 }
 
+output "vpn_endpoint" {
+  description = "Endpoint for client configs (host:port)."
+  value       = "${aws_instance.this.public_ip}:${var.vpn_port}"
+}
+
 output "vpn_hostname" {
-  description = "Stable DuckDNS hostname for clients."
-  value       = "${var.duckdns_subdomain}.duckdns.org"
+  description = "DuckDNS hostname, or null when DuckDNS is disabled."
+  value       = var.enable_duckdns ? "${var.duckdns_subdomain}.duckdns.org" : null
 }
 
 output "security_group_id" {
@@ -24,8 +29,8 @@ output "security_group_id" {
 }
 
 output "ami_id" {
-  description = "AL2023 AMI used."
-  value       = data.aws_ami.al2023.id
+  description = "Ubuntu 22.04 AMI used."
+  value       = data.aws_ami.ubuntu.id
 }
 
 output "role_name" {
